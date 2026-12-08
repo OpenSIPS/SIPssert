@@ -51,6 +51,29 @@ class TestTracerInterface(unittest.TestCase):
         t = Tracer(LOG_DIR, "capture", [], "t", {"interface": "eth1"})
         self.assertEqual(t.interface, "eth1")
 
+    # networks may be declared as {network: name, ip: ...} dicts: the
+    # tracer must use the network name, not the dict, as the interface
+
+    def test_single_dict_network(self):
+        t = Tracer(LOG_DIR, "capture",
+                   [{"network": "br_net", "ip": "10.0.0.2"}], "t", {})
+        self.assertEqual(t.interface, "br_net")
+
+    def test_single_dict_host_network(self):
+        t = Tracer(LOG_DIR, "capture", [{"network": "host"}], "t", {})
+        self.assertEqual(t.interface, "any")
+
+    def test_disabled_dict_network_ignored(self):
+        t = Tracer(LOG_DIR, "capture",
+                   ["br_net", {"network": "other", "disabled": True}],
+                   "t", {})
+        self.assertEqual(t.interface, "br_net")
+
+    def test_mixed_networks(self):
+        t = Tracer(LOG_DIR, "capture",
+                   ["net_a", {"network": "net_b"}], "t", {})
+        self.assertEqual(t.interface, "any")
+
 
 if __name__ == "__main__":
     unittest.main()

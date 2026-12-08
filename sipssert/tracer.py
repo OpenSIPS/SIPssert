@@ -30,8 +30,27 @@ class Tracer():
 
     """Class that implements the network capturing"""
 
+    @staticmethod
+    def network_names(net):
+        """Returns the names of the enabled networks in net, whose entries
+        are either names or {network: name, ip: ..., disabled: ...} dicts"""
+        if not net:
+            return []
+        if not isinstance(net, list):
+            net = [net]
+        names = []
+        for entry in net:
+            if isinstance(entry, dict):
+                if entry.get("disabled"):
+                    continue
+                entry = entry.get("network")
+            if entry:
+                names.append(entry)
+        return names
+
     def __init__(self, directory, filename, net=[], name=None, options={}):
         # TODO: use tshark instead of tcpdump
+        net = self.network_names(net)
         if "interface" in options:
             self.interface = options["interface"]
         elif len(net) == 0 or (len(net) == 1 and net[0] == "host") or len(net) > 1:

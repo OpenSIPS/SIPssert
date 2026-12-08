@@ -30,6 +30,7 @@ from sipssert.testing import TestStatus
 from sipssert.config import ConfigLevel
 
 TIMEOUT_GRANULARITY = 0.1 # seconds
+EVENTS_CONNECT_TIMEOUT = 10 # seconds
 
 class TasksList(list):
     """Handles a list of Tasks"""
@@ -54,6 +55,8 @@ class TasksList(list):
         self._event_thread = None
         self._event_gen = None
         self._event_started = threading.Event()
+        self._event_error = None
+        self._event_stopping = False
         self.task_templates = task_templates
         if task_set_key not in config:
             return
@@ -175,27 +178,36 @@ class TasksList(list):
         host-clock windows, were systematically missed. A single live
         stream consumed by a background thread depends on no clock
         arithmetic at all.
+
+        Without the stream no task can ever finish, so if it cannot be
+        opened, fails or ends before _stop_event_stream() is called, the
+        error is stored in _event_error for the run loop to abort on.
         """
         self._event_queue = queue.Queue()
+        self._event_error = None
+        self._event_stopping = False
 
         def pump():
             try:
                 gen = self.controller.docker.events(decode=True)
-            except Exception:
+                self._event_gen = gen
                 self._event_started.set()
-                return
-            self._event_gen = gen
-            self._event_started.set()
-            try:
                 for event in gen:
                     self._event_queue.put(event)
-            except Exception:
-                pass
+            except Exception as e:
+                if not self._event_stopping:
+                    self._event_error = e
+            finally:
+                if not self._event_stopping and self._event_error is None:
+                    self._event_error = RuntimeError(
+                            "docker events stream closed unexpectedly")
+                self._event_started.set()
 
         self._event_thread = threading.Thread(target=pump, daemon=True)
         self._event_thread.start()
 
     def _stop_event_stream(self):
+        self._event_stopping = True
         self._event_started.wait(timeout=2)
         gen = self._event_gen
         if gen is not None:
@@ -243,10 +255,17 @@ class TasksList(list):
         self._start_event_stream()
         try:
             exc = None
+            # do not start any task before the stream is up: the events
+            # of containers that die before that would be lost
+            if not self._event_started.wait(timeout=EVENTS_CONNECT_TIMEOUT):
+                exc = RuntimeError("timeout connecting to the docker events stream")
             while (len(self.pending_tasks) > 0 or len(self.running_tasks) > 0) and exc is None:
 
                 current_time = time.time()
                 self.handle_events()
+                if self._event_error:
+                    exc = self._event_error
+                    break
                 tasks_to_run = self.get_tasks_to_run(current_time)
                 if len(tasks_to_run) > 0:
                     logger.slog.debug("running tasks {}".format(tasks_to_run))

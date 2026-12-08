@@ -17,6 +17,7 @@ import os
 import queue
 import shutil
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -38,11 +39,37 @@ def tearDownModule():
     shutil.rmtree(LOG_DIR, ignore_errors=True)
 
 
+class FakeEventStream:
+    """A live docker events stream: yields the events put into it and
+    blocks until closed, like docker-py's CancellableStream."""
+
+    def __init__(self):
+        self._queue = queue.Queue()
+
+    def put(self, event):
+        self._queue.put(event)
+
+    def end(self):
+        """Ends the stream, as if the daemon closed the connection."""
+        self._queue.put(None)
+
+    close = end
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        event = self._queue.get()
+        if event is None:
+            raise StopIteration
+        return event
+
+
 def make_tasks_list(defs, timeout=None):
     """Builds a real TasksList with a mocked docker controller."""
     ctrl = MagicMock()
-    # an empty (iterable) events stream by default
-    ctrl.docker.events.return_value = iter([])
+    # a live events stream that stays open until closed
+    ctrl.docker.events.return_value = FakeEventStream()
     # containers are created inside Task.run(): make them well-behaved mocks
     container = MagicMock()
     container.logs.return_value = b""
@@ -99,6 +126,77 @@ class TestEventStream(unittest.TestCase):
         self.assertEqual(task.state, State.ENDED)
         self.assertEqual(tasks.status, TestStatus.PASS)
         self.assertNotIn(task, tasks.running_tasks)
+
+
+class TestEventStreamFailures(unittest.TestCase):
+    """Without the events stream no task can ever finish: the run loop
+    must not start tasks before it is up, and must abort with an error
+    when it fails, instead of silently waiting for the timeout (or
+    forever, when no timeout is set)."""
+
+    TIMEOUT = 3
+
+    def run_and_capture_exc(self, tasks):
+        with patch.object(tasks, "terminate",
+                          wraps=tasks.terminate) as terminate:
+            start = time.time()
+            tasks.run()
+            elapsed = time.time() - start
+        return terminate.call_args[0][0], elapsed
+
+    def test_events_connect_error_aborts_run(self):
+        tasks, ctrl = make_tasks_list([
+            {"name": "t1", "image": "busybox"},
+        ], timeout=self.TIMEOUT)
+        ctrl.docker.events.side_effect = RuntimeError("cannot connect")
+        exc, elapsed = self.run_and_capture_exc(tasks)
+        self.assertIsNotNone(exc, "a failed events stream must abort the run")
+        self.assertLess(elapsed, self.TIMEOUT)
+        self.assertEqual(tasks.status, TestStatus.FAIL)
+        self.assertFalse(ctrl.docker.containers.create.called,
+                         "no task must start without an events stream")
+
+    def test_events_stream_ending_aborts_run(self):
+        tasks, ctrl = make_tasks_list([
+            {"name": "t1", "image": "busybox"},
+        ], timeout=self.TIMEOUT)
+        stream = ctrl.docker.events.return_value
+        container = ctrl.docker.containers.create.return_value
+
+        def create(**kwargs):
+            # the daemon drops the stream once the task is running
+            stream.end()
+            return container
+        ctrl.docker.containers.create.side_effect = create
+
+        exc, elapsed = self.run_and_capture_exc(tasks)
+        self.assertIsNotNone(exc, "a dropped events stream must abort the run")
+        self.assertLess(elapsed, self.TIMEOUT)
+        self.assertNotEqual(tasks.status, TestStatus.PASS)
+
+    def test_no_task_starts_before_stream_is_up(self):
+        tasks, ctrl = make_tasks_list([
+            {"name": "t1", "image": "busybox"},
+        ], timeout=0.5)
+        stream = ctrl.docker.events.return_value
+        container = ctrl.docker.containers.create.return_value
+        order = []
+
+        def slow_events(**kwargs):
+            time.sleep(0.2)
+            order.append("events")
+            return stream
+
+        def create(**kwargs):
+            order.append("create")
+            return container
+        ctrl.docker.events.side_effect = slow_events
+        ctrl.docker.containers.create.side_effect = create
+
+        tasks.run()
+        self.assertEqual(order, ["events", "create"],
+                         "a task started before the events stream is up "
+                         "can die unnoticed")
 
 
 class TestRunLoopThrottle(unittest.TestCase):

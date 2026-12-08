@@ -250,6 +250,9 @@ class TasksList(list):
 
     def run(self, force_all=False):
         self.start_time = time.time()
+        if len(self) == 0:
+            # nothing to run (most init/cleanup lists): no events stream
+            return
         self._event_started.clear()
         self._start_event_stream()
         try:

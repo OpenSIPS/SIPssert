@@ -106,6 +106,14 @@ class TestEventStream(unittest.TestCase):
         self.assertEqual(args, ())
         self.assertEqual(kwargs, {"decode": True})
 
+    def test_empty_list_opens_no_stream(self):
+        tasks, ctrl = make_tasks_list([])
+        tasks.run()
+        self.assertFalse(ctrl.docker.events.called,
+                         "an empty task list (e.g. no init/cleanup tasks) "
+                         "must not open an events stream")
+        self.assertEqual(tasks.status, TestStatus.UNKN)
+
     def test_die_event_from_stream_finishes_task(self):
         tasks, _ = make_tasks_list([
             {"name": "t1", "image": "busybox"},

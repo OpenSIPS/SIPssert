@@ -57,7 +57,14 @@ class Scenario():
         self.network = self.config.get("network", test_set.default_network)
         self.networks = self.config.get("networks", test_set.default_networks)
         self.task_templates = self.config.get("task_templates", test_set.task_templates)
-        nets = self.networks if self.networks else []
+        # build a new list: self.networks may be the test set's default
+        # list, shared by all scenarios and passed on to the tasks
+        if not self.networks:
+            nets = []
+        elif isinstance(self.networks, list):
+            nets = list(self.networks)
+        else:
+            nets = [self.networks]
         if self.network:
             nets.append(self.network)
         self.volumes = self.config.get("volumes", {})

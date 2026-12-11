@@ -220,6 +220,61 @@ class TestRunLoopThrottle(unittest.TestCase):
                         "iterations instead of spinning")
 
 
+class TestTimeoutExcludesContainerStartup(unittest.TestCase):
+    """The scenario timeout must bound the test, not the docker daemon.
+
+    containers.create() materialises the image's writable layer: on a cold
+    daemon that takes seconds (5-6s on GitHub runners), against the ~0.2s it
+    takes once warm. Charged to the scenario, it made the first test of every
+    run fail its own timeout while every later test of the same set passed.
+    """
+
+    STARTUP = 0.6
+    WAIT = 0.2
+    TIMEOUT = 0.4
+
+    def _slow_first_container(self, ctrl):
+        container = ctrl.docker.containers.create.return_value
+        created = []
+
+        def create(**kwargs):
+            if not created:
+                time.sleep(self.STARTUP)
+            created.append(kwargs.get("name"))
+            return container
+        ctrl.docker.containers.create.side_effect = create
+        return created
+
+    def test_first_container_startup_is_not_charged(self):
+        tasks, ctrl = make_tasks_list([
+            {"name": "t1", "image": "busybox"},
+            {"name": "t2", "image": "busybox",
+             "require": [{"started": {"task": "t1", "wait": self.WAIT}}]},
+        ], timeout=self.TIMEOUT)
+        created = self._slow_first_container(ctrl)
+
+        tasks.run()
+
+        self.assertEqual(len(created), 2,
+                         "the second task must still be scheduled: the first "
+                         "container's start-up is not test time and must not "
+                         "consume the scenario timeout")
+
+    def test_budget_starts_at_the_first_container(self):
+        tasks, ctrl = make_tasks_list([
+            {"name": "t1", "image": "busybox"},
+        ], timeout=self.TIMEOUT)
+        self._slow_first_container(ctrl)
+
+        before = time.time()
+        tasks.run()
+
+        self.assertGreaterEqual(
+            tasks.start_time - before, self.STARTUP * 0.9,
+            "the scenario clock must be anchored at the first container, so "
+            "that the reported duration measures the test and not the daemon")
+
+
 class TestTerminateHardening(unittest.TestCase):
 
     def test_terminate_continues_after_stop_error(self):

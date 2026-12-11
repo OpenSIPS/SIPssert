@@ -262,6 +262,7 @@ class TasksList(list):
             # of containers that die before that would be lost
             if not self._event_started.wait(timeout=EVENTS_CONNECT_TIMEOUT):
                 exc = RuntimeError("timeout connecting to the docker events stream")
+            anchored = False
             while (len(self.pending_tasks) > 0 or len(self.running_tasks) > 0) and exc is None:
 
                 current_time = time.time()
@@ -275,6 +276,9 @@ class TasksList(list):
                 for task in tasks_to_run:
                     try:
                         task.run()
+                        if not anchored:
+                            self.start_time = time.time()
+                            anchored = True
                         if task.daemon:
                             self.daemon_tasks.append(task)
                         else:

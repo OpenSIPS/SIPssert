@@ -75,6 +75,23 @@ class TaskDepStarted(TaskDepAfter):
     def satisfied(self, task, task_list, current_time):
         return super().satisfied(task, task_list, current_time, True, False)
 
+class TaskDepStopped(TaskDepAfter):
+    """Implements the 'Stopped' dependency"""
+
+    def satisfied(self, task, task_list, current_time):
+        """returns true once task_name has stopped, daemon or not"""
+        task_dep = task_list.get_task(self.task_name)
+        if not task_dep:
+            if not self.warned:
+                logger.slog.warn("could not find task '{}'".format(self.task_name))
+                self.warned = True
+            return False
+        if task_dep.state < State.ENDED:
+            return False
+        if self.wait != 0 and current_time - task_dep.end_time < self.wait:
+            return False
+        return True
+
 class TaskDepReady(TaskDepAfter):
     """Implements the 'Ready' dependency"""
 
@@ -148,6 +165,8 @@ def parse_dependencies(deps):
                 td = TaskDepStarted(dep[keys_dict["started"]])
             elif "wait" in keys_dict:
                 td = TaskDepWait(dep[keys_dict["wait"]])
+            elif "stopped" in keys_dict:
+                td = TaskDepStopped(dep[keys_dict["stopped"]])
             elif "ready" in keys_dict:
                 td = TaskDepReady(dep[keys_dict["ready"]])
             elif "healthy" in keys_dict:

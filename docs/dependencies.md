@@ -86,6 +86,41 @@ considering its termination.
 
 It has the same syntax and meaning as the [After](#after) dependency.
 
+## Stopped
+
+This dependency is used to specify that a particular task should be executed
+only after another task has stopped, whether it is a daemon task or not. It is
+useful when a daemon task is stopped on purpose during a scenario (for example
+with an MI `kill` command) and another task must take its place, such as an
+OpenSIPS that is started again on the same IP address to check what it loads
+from the database.
+
+It has the same syntax as the [After](#after) dependency; the `wait` node is
+the number of seconds to wait after the dependent task has stopped.
+
+### Example
+
+Stop OpenSIPS with an MI command, then start it again, on the same address,
+one second after the first one has stopped:
+```
+tasks:
+ - name: OpenSIPS
+   type: opensips
+ - name: Stop OpenSIPS
+   type: opensips-mi
+   args: kill
+   require:
+     started:
+       task: OpenSIPS
+       wait: 5
+ - name: OpenSIPS again
+   type: opensips
+   require:
+     stopped:
+       task: OpenSIPS
+       wait: 1
+```
+
 ## Delay
 
 Delays the execution of a task after the previous task in the list has been
